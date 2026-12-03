@@ -1,3 +1,17 @@
+// ==UserScript==
+// @name         Sounds of Disneyland Enhancer
+// @namespace    https://github.com/gyeoul-s2
+// @version      0.1.0
+// @description  Picture-in-Picture and fullscreen players, favorites, sleep timer and more for soundsofdisneyland.com (unofficial)
+// @author       gyeoul-s2
+// @license      MIT
+// @match        https://www.soundsofdisneyland.com/*
+// @match        https://soundsofdisneyland.com/*
+// @run-at       document-idle
+// @grant        none
+// @noframes
+// ==/UserScript==
+
 (() => {
   if (window.__sodPip) window.__sodPip.destroy();
 
@@ -40,10 +54,12 @@
     handle: '<circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/>'
   };
 
+  // Favorites tile cover — a self-made inline SVG, no image file
   const COVER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6c945"/><stop offset="1" stop-color="#e5484d"/></linearGradient></defs><rect width="200" height="200" fill="url(#g)"/><path transform="translate(28 28) scale(6)" fill="#fff" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>');
 
-  /* ---------- Marquee for PiP/fullscreen: pause -> one forward sweep -> pause -> repeat, constant px/sec ---------- */
+  /* ---------- Marquee for PiP/fullscreen ONLY: pause -> one forward sweep -> pause -> repeat, constant px/sec.
+     (The main control panel keeps the site's own original marquee untouched.) ---------- */
   function makeMarquee(wrapEl) {
     const inner = wrapEl.ownerDocument.createElement('span');
     inner.className = 'sod-mq-inner';
@@ -86,64 +102,6 @@
   .sod-mq-seg,.sod-mq-gap{display:inline-block}`;
   const SPINNER_CSS = `@keyframes sod-spin{to{transform:rotate(360deg)}}`;
 
-  /* ---------- Native main-panel marquee: measure the real width instead of a hard-coded 299px,
-     so short titles never scroll and there's no flicker from repeated bad-width restarts.
-     Same pause -> forward sweep -> pause cadence, and hover snaps to the start. ---------- */
-  let nativeMqState = null;
-  const stopNativeMarquee = () => {
-    if (!nativeMqState) return;
-    clearTimeout(nativeMqState.timer);
-    const el = nativeMqState.el;
-    if (el) { el.style.transition = 'none'; el.style.transform = 'translateX(0)'; }
-    nativeMqState = null;
-  };
-  const refreshNativeMarquee = title => {
-    const el = $q('.marqueeMe');
-    if (!el) { stopNativeMarquee(); return; }
-    if (nativeMqState && nativeMqState.title === title && nativeMqState.el === el) return;
-    stopNativeMarquee();
-
-    const PAUSE_MS = 2500, PX_PER_SEC = 28, GAP = 40;
-    el.style.textIndent = '0px';
-    el.style.width = '100%';
-    el.style.display = 'inline-block';
-    el.style.whiteSpace = 'nowrap';
-    el.style.overflow = 'hidden';
-    el.textContent = title;
-
-    const wrap = el.parentElement;
-    requestAnimationFrame(() => {
-      const overflow = el.scrollWidth - el.clientWidth;
-      if (overflow < 2) return; // fits — leave it static, no flicker, no pointless motion
-      el.innerHTML = '<span class="sod-native-seg"></span><span class="sod-native-gap"></span><span class="sod-native-seg"></span>';
-      el.querySelectorAll('.sod-native-seg').forEach(s => { s.textContent = title; });
-      el.querySelector('.sod-native-gap').style.width = GAP + 'px';
-      requestAnimationFrame(() => {
-        const dist = el.firstElementChild.getBoundingClientRect().width + GAP;
-        let hovering = false;
-        const freeze = () => { el.style.transition = 'none'; el.style.transform = 'translateX(0)'; };
-        const sweep = () => {
-          if (hovering || !nativeMqState) return;
-          nativeMqState.timer = setTimeout(() => {
-            if (hovering || !nativeMqState) return;
-            const dur = Math.max(1, dist / PX_PER_SEC);
-            el.style.transition = `transform ${dur}s linear`;
-            el.style.transform = `translateX(-${dist}px)`;
-            nativeMqState.timer = setTimeout(() => { if (hovering || !nativeMqState) return; freeze(); sweep(); }, dur * 1000);
-          }, PAUSE_MS);
-        };
-        const onEnter = () => { hovering = true; clearTimeout(nativeMqState?.timer); freeze(); };
-        const onLeave = () => { hovering = false; sweep(); };
-        (wrap || el).addEventListener('mouseenter', onEnter);
-        (wrap || el).addEventListener('mouseleave', onLeave);
-        nativeMqState = { title, el, timer: null, cleanup: () => { (wrap || el).removeEventListener('mouseenter', onEnter); (wrap || el).removeEventListener('mouseleave', onLeave); } };
-        sweep();
-      });
-    });
-    nativeMqState = nativeMqState || { title, el, timer: null, cleanup: () => {} };
-  };
-  undo.push(stopNativeMarquee);
-
   /* ---------- Reading the current track from the site's own DOM ---------- */
   const parseArtist = () => {
     const parts = txt('.controlPanel .jp-artist').split('|').map(s => s.trim());
@@ -158,6 +116,9 @@
   };
 
   /* ---------- Favorites ---------- */
+  const FAV_APP = 'sod-enhancer', FAV_VERSION = 1;      // identifies/versions the export file format
+  const FAV_MAX = 5000, FAV_FILE_MAX = 20000, FAV_TEXT_MAX = 300;   // sanity limits for imports
+  const favKey = f => f.album + '\u0001' + f.title;
   const loadFavs = () => {
     try {
       const v = JSON.parse(localStorage.getItem(LS_KEY) || '[]');
@@ -167,11 +128,22 @@
   let favs = loadFavs();
   const saveFavs = v => { favs = v; try { localStorage.setItem(LS_KEY, JSON.stringify(v)); } catch (e) {} };
   const moveInArray = (arr, from, to) => { const a = arr.slice(); const [m] = a.splice(from, 1); a.splice(to, 0, m); return a; };
+  // Removing shows an Undo button; undo puts the track back at its old position (unless it was re-added meanwhile).
+  const removeFav = k => {
+    const i = favs.findIndex(sameKey(k)); if (i < 0) return;
+    const item = favs[i];
+    saveFavs(favs.filter(x => !sameKey(k)(x)));
+    showToast('♡ Removed from Favorites', { onUndo: () => {
+      if (!favs.some(sameKey(item))) { const a = favs.slice(); a.splice(Math.min(i, a.length), 0, item); saveFavs(a); }
+      syncMain();
+    } });
+    syncMain();
+  };
   const toggleFav = () => {
     const k = curKey(); if (!k.title) return;
-    const has = favs.some(sameKey(k));
-    saveFavs(has ? favs.filter(x => !sameKey(k)(x)) : [...favs, k]);
-    showToast(has ? '♡ Removed from Favorites' : '♥ Added to Favorites');
+    if (favs.some(sameKey(k))) { removeFav(k); return; }
+    saveFavs([...favs, k]);
+    showToast('♥ Added to Favorites');
     syncMain();
   };
   const groupByAlbum = list => {
@@ -193,20 +165,72 @@
 
   /* ---------- Sleep timer ---------- */
   const SLEEP_MINS = [15, 30, 45, 60];
-  let sleepMode = null, sleepEndAt = 0, sleepChosenIdx = null, sleepTimeoutId = null, sleepEndedHandler = null;
+  let sleepMode = null, sleepEndAt = 0, sleepChosenIdx = null, sleepTimeoutId = null, sleepWarnId = null, sleepEndedHandler = null;
+  // Fade-out: the volume ramps down over the last FADE_MS of a minutes-based timer, then playback pauses
+  // and the original volume is restored. Touching the volume yourself during the fade cancels the timer.
+  const FADE_MS = 8000;
+  let fadeId = null, fadeBase = 1;
+  const stopFade = restore => {
+    if (!fadeId) return;
+    clearInterval(fadeId); fadeId = null;
+    const a = audio(); if (restore && a) a.volume = fadeBase;
+  };
   const clearSleepTimer = () => {
+    stopFade(true);
     sleepMode = null; sleepEndAt = 0; sleepChosenIdx = null;
     if (sleepTimeoutId) { clearTimeout(sleepTimeoutId); sleepTimeoutId = null; }
+    if (sleepWarnId) { clearTimeout(sleepWarnId); sleepWarnId = null; }
     if (sleepEndedHandler) { audio()?.removeEventListener('ended', sleepEndedHandler); sleepEndedHandler = null; }
   };
   const pauseForSleep = () => {
+    // Wait a beat: the site's own "ended -> next track" handler runs first
     setTimeout(() => { if (isPlaying()) click('.jp-play'); showToast('Sleep timer: playback paused'); }, 300);
     clearSleepTimer();
   };
-  const setSleepTimer = (mins, idx) => {
+  const fadeThenPause = () => {
+    const a = audio();
+    if (!a || a.paused || a.muted) { pauseForSleep(); return; }
+    fadeBase = a.volume;
+    let last = a.volume;
+    const t0 = Date.now();
+    fadeId = setInterval(() => {
+      const cur = audio();
+      if (!cur) { stopFade(false); clearSleepTimer(); return; }
+      if (Math.abs(cur.volume - last) > 0.03) { stopFade(false); clearSleepTimer(); showToast('Sleep timer canceled'); return; }
+      const p = Math.min(1, (Date.now() - t0) / FADE_MS);
+      last = fadeBase * (1 - p); cur.volume = last;
+      if (p >= 1) {
+        const base = fadeBase;
+        stopFade(false);
+        if (isPlaying()) click('.jp-play');
+        cur.volume = base;
+        clearSleepTimer();
+        showToast('Sleep timer: playback paused');
+      }
+    }, 200);
+  };
+  // Heads-up SLEEP_WARN_MS before a minutes-based timer ends: a toast with a "+15 min" button, so falling asleep
+  // late doesn't mean the music cuts out while you're still listening. Not used for "end of this track".
+  const SLEEP_WARN_MS = 60000, SLEEP_EXTEND_MS = 15 * 60000;
+  const armSleep = (ms, idx) => {
     clearSleepTimer();
-    sleepMode = 'mins'; sleepEndAt = Date.now() + mins * 60000; sleepChosenIdx = idx;
-    sleepTimeoutId = setTimeout(pauseForSleep, mins * 60000);
+    sleepMode = 'mins'; sleepEndAt = Date.now() + ms; sleepChosenIdx = idx;
+    sleepTimeoutId = setTimeout(fadeThenPause, Math.max(0, ms - FADE_MS));
+    if (ms > SLEEP_WARN_MS * 2) sleepWarnId = setTimeout(warnSleep, ms - SLEEP_WARN_MS);
+  };
+  const warnSleep = () => {
+    sleepWarnId = null;
+    if (sleepMode !== 'mins' || !isPlaying()) return;   // nothing to warn about if it isn't playing anyway
+    showToast('Sleep timer: pausing in about a minute', { ms: 20000, action: { label: `+${SLEEP_EXTEND_MS / 60000} min`, fn: extendSleep } });
+  };
+  const extendSleep = () => {
+    if (sleepMode !== 'mins') { showToast('No sleep timer is running'); return; }
+    if (fadeId) { showToast('Too late to extend — set a new timer'); return; }
+    armSleep(Math.max(0, sleepEndAt - Date.now()) + SLEEP_EXTEND_MS, sleepChosenIdx);
+    showToast(`Sleep timer extended by ${SLEEP_EXTEND_MS / 60000} min`);
+  };
+  const setSleepTimer = (mins, idx) => {
+    armSleep(mins * 60000, idx);
     showToast(`Sleep timer set: ${mins} min`);
   };
   const setSleepEndOfTrack = () => {
@@ -230,8 +254,10 @@
   #sodToast{position:fixed;left:50%;bottom:max(24px,env(safe-area-inset-bottom));transform:translateX(-50%) translateY(14px);
     background:rgba(20,20,20,.94);color:#fff;padding:10px 18px;border-radius:20px;
     font:13px system-ui,-apple-system,"Segoe UI",sans-serif;z-index:1000001;opacity:0;pointer-events:none;
-    transition:opacity .22s ease,transform .22s ease;box-shadow:0 8px 24px rgba(0,0,0,.4);max-width:80vw;text-align:center}
+    transition:opacity .22s ease,transform .22s ease;box-shadow:0 8px 24px rgba(0,0,0,.4);max-width:80vw;text-align:center;white-space:pre-line}
   #sodToast.sod-show{opacity:1;transform:translateX(-50%) translateY(0)}
+  #sodToast.sod-act{pointer-events:auto}
+  #sodToast button{margin-left:14px;padding:0;background:none;border:0;color:#f6c945;font:inherit;font-weight:600;cursor:pointer}
   #sodVolHud{position:fixed;left:50%;top:14%;transform:translateX(-50%) scale(.9);opacity:0;pointer-events:none;
     background:rgba(20,20,20,.9);color:#fff;padding:10px 16px;border-radius:12px;display:flex;align-items:center;gap:10px;
     font:12px system-ui,-apple-system,"Segoe UI",sans-serif;z-index:1000001;transition:opacity .15s ease,transform .15s ease}
@@ -241,9 +267,20 @@
   const toastEl = document.createElement('div'); toastEl.id = 'sodToast';
   document.body.append(toastEl); undo.push(() => toastEl.remove());
   let toastTimer = null;
-  const showToast = text => {
-    toastEl.textContent = text; toastEl.classList.add('sod-show');
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('sod-show'), 2200);
+  // showToast(text, { ms, onUndo, action }) — onUndo is shorthand for action {label:'Undo', fn}. An action adds a button
+  // (the toast then stays ~5 s and becomes clickable); clicking it hides the toast and runs fn.
+  const showToast = (text, opts = {}) => {
+    toastEl.replaceChildren(document.createTextNode(text));
+    const act = opts.action || (opts.onUndo && { label: 'Undo', fn: opts.onUndo });
+    if (act) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = act.label;
+      b.onclick = () => { clearTimeout(toastTimer); toastEl.classList.remove('sod-show', 'sod-act'); act.fn(); };
+      toastEl.append(b);
+    }
+    toastEl.classList.toggle('sod-act', !!act);
+    toastEl.classList.add('sod-show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('sod-show', 'sod-act'), opts.ms || (act ? 5000 : 2200));
   };
   const volHud = document.createElement('div'); volHud.id = 'sodVolHud';
   volHud.innerHTML = `<span class="ico"></span><div class="bar"><div class="fill"></div></div><span class="pct">100%</span>`;
@@ -258,6 +295,20 @@
     clearTimeout(volHudTimer); volHudTimer = setTimeout(() => volHud.classList.remove('sod-show'), 1000);
   };
   const adjustVolume = delta => { const a = audio(); if (!a) return; a.muted = false; a.volume = Math.max(0, Math.min(1, (a.volume || 0) + delta)); showVolHud(); };
+  // Extra single-key shortcuts: F favorite, M mute, N next, P previous, 0-9 jump to 0-90 % of the track.
+  // Ignored with Ctrl/Cmd/Alt held (browser shortcuts).
+  const extraKey = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return false;
+    const k = (e.key || '').toLowerCase();
+    if (k === 'f') toggleFav();
+    else if (k === 'm') { const a = audio(); if (a) a.muted = !a.muted; }
+    else if (k === 'n') click('.jp-next');
+    else if (k === 'p') click('.jp-previous');
+    else if (/^[0-9]$/.test(k)) { const a = audio(); if (a && isFinite(a.duration)) a.currentTime = a.duration * (+k / 10); }
+    else return false;
+    e.preventDefault();
+    return true;
+  };
   const seekBy = delta => { const a = audio(); if (a && isFinite(a.duration)) a.currentTime = Math.max(0, Math.min(a.duration, a.currentTime + delta)); };
 
   /* ---------- Site interactions ---------- */
@@ -307,6 +358,7 @@
     [...document.querySelectorAll(listSel + ' a.addtrack')].find(a => a.textContent.trim() === title);
 
   let suppressAutoToast = false;
+  // Adds ONE track via the site's real "..." -> "Add track to Up Next" flow (append-only)
   const addTrackViaOverlay = async (listSel, title) => {
     const titleLink = findTrackLink(listSel, title);
     if (!titleLink) return false;
@@ -352,17 +404,94 @@
   const playFav = async f => {
     setMsg('読み込み中…');
     const cover = [...document.querySelectorAll('a.albumcover')].find(a => a.title === f.album);
-    if (!cover || !(await ensureAlbumOpen(cover))) { setMsg('見つかりませんでした'); return; }
+    if (!cover || !(await ensureAlbumOpen(cover))) { setMsg('見つかりませんでした'); return false; }
     const listSel = '#trackList' + cover.id;
     suppressAutoToast = true;
     const ok = await addTrackViaOverlay(listSel, f.title);
     suppressAutoToast = false;
     $q(listSel + ' .backButton')?.click();
-    if (!ok) { setMsg('見つかりませんでした'); return; }
+    if (!ok) { setMsg('見つかりませんでした'); return false; }
     await sleep(150);
     const li = findQueueItem(f);
-    if (li) { playItem(li); setMsg(''); showToast('Added to queue — now playing'); }
-    else setMsg('追加しましたが再生できませんでした');
+    if (li) { playItem(li); setMsg(''); showToast('Added to queue — now playing'); return true; }
+    setMsg('追加しましたが再生できませんでした');
+    return false;
+  };
+
+  /* ---------- Resume: one record of the last track (and position) you were listening to. Not a history — it is
+     overwritten as you listen. Stored locally only. What gets offered is the record that was saved when this script
+     started (resumeRec) — this session's own saves never change it, so a track the site auto-plays on load can't
+     wipe out the one you actually wanted to resume. A "Resume" button appears in the Play All row while that track
+     isn't the one currently loaded; a toast offers it once at startup. Using it clears the offer. ---------- */
+  const LAST_KEY = 'sodPipLast';
+  const fmtT = n => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+  const loadLast = () => {
+    try {
+      const o = JSON.parse(localStorage.getItem(LAST_KEY));
+      if (!o || typeof o.album !== 'string' || typeof o.title !== 'string' || !o.album || !o.title) return null;
+      return { album: o.album, title: o.title, t: Number.isFinite(o.t) && o.t > 0 ? Math.floor(o.t) : 0 };
+    } catch (e) { return null; }
+  };
+  let resumeRec = loadLast(), lastSavedKey = '', lastSavedAt = 0;
+  const saveLast = r => { try { localStorage.setItem(LAST_KEY, JSON.stringify(r)); } catch (e) {} };
+  // Called from syncMain (every 250 ms) but writes at most every 5 s while playing — and at once, with position 0, when the track changes.
+  const trackLast = () => {
+    const a = audio(); if (!a || a.paused || a.ended) return;
+    const k = curKey(); if (!k.title || !k.album) return;
+    const key = favKey(k), now = Date.now(), changed = key !== lastSavedKey;
+    if (!changed && now - lastSavedAt < 5000) return;
+    lastSavedKey = key; lastSavedAt = now;
+    if (![...document.querySelectorAll('a.albumcover')].some(c => c.title === k.album)) return;   // could never be resumed
+    const t = a.currentTime, d = a.duration;
+    saveLast({ album: k.album, title: k.title, t: !changed && t >= 10 && isFinite(d) && d - t > 5 ? Math.floor(t) : 0 });
+  };
+  const resumeLast = () => run(async () => {
+    const L = resumeRec; if (!L) return;
+    if (!(await playFav({ album: L.album, title: L.title }))) { showToast("Couldn't resume that track"); return; }
+    resumeRec = null;
+    if (L.t > 0) {
+      const a = await waitFor(() => { const x = audio(); return x && isFinite(x.duration) && x.duration > L.t + 5 && x; }, 4000);
+      if (a && curKey().title === L.title) { a.currentTime = L.t; showToast(`Resumed at ${fmtT(L.t)}`); }
+    }
+  });
+  const resumeTitle = r => `Resume “${r.title}”${r.t ? ' from ' + fmtT(r.t) : ''}`;
+  const ensureResumeBtn = () => {
+    const box = $q('.libraryPlayButtons'); if (!box) return;
+    const b = box.querySelector('.sod-resume-btn');
+    if (!resumeRec || favKey(resumeRec) === favKey(curKey())) { b?.remove(); return; }
+    if (b) { const t = resumeTitle(resumeRec); if (b.title !== t) b.title = t; return; }
+    const nb = document.createElement('a');
+    nb.className = 'libraryButton sod-resume-btn';
+    nb.href = '#'; nb.textContent = 'Resume'; nb.title = resumeTitle(resumeRec);
+    nb.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); resumeLast(); });
+    box.appendChild(nb);
+  };
+  undo.push(() => document.querySelectorAll('.sod-resume-btn').forEach(b => b.remove()));
+
+  /* ---------- Random single track: clear the queue, then queue + play ONE random track.
+     Opening an album is unavoidable (the only safe "add one track" path is that album's DOM),
+     so the album grid is hidden and the scroll position restored while it happens. ---------- */
+  const playRandomTrack = async () => {
+    const covers = [...document.querySelectorAll('a.albumcover')];
+    if (!covers.length) { showToast('No albums found'); return; }
+    const y = window.scrollY, box = $q('#albumContainer');
+    if (box) box.style.visibility = 'hidden';
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const cover = covers[Math.floor(Math.random() * covers.length)];
+        if (!(await ensureAlbumOpen(cover))) continue;
+        const listSel = '#trackList' + cover.id;
+        const links = await waitFor(() => { const l = [...document.querySelectorAll(listSel + ' a.addtrack')]; return l.length ? l : null; });
+        if (!links) { $q(listSel + ' .backButton')?.click(); continue; }
+        const pick = { album: cover.title, title: links[Math.floor(Math.random() * links.length)].textContent.trim() };
+        await clearQueue();
+        if (await playFav(pick)) { showToast(`Random: ${pick.title}`); return; }
+      }
+      showToast('Could not pick a track — please try again');
+    } finally {
+      if (box) box.style.visibility = '';
+      window.scrollTo(0, y);
+    }
   };
 
   const shuffled = arr => {
@@ -370,6 +499,23 @@
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
     return a;
   };
+
+  /* ---------- Album name in the main control panel: clickable WITHOUT touching the site's DOM
+     (a delegated click checks whether the pointer is over the album-name part of the line) ---------- */
+  const albumHit = e => {
+    const el = e.target.closest?.('.controlPanel .jp-artist'); if (!el) return null;
+    const { pl } = parseArtist(); if (!pl) return null;
+    const r = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+    if (!r || !el.contains(r.startContainer)) return null;
+    const pre = document.createRange(); pre.selectNodeContents(el); pre.setEnd(r.startContainer, r.startOffset);
+    const raw = el.textContent, lead = raw.length - raw.trimStart().length;
+    return pre.toString().length - lead <= pl.length ? pl : null;
+  };
+  const onAlbumClick = e => { const pl = albumHit(e); if (pl) { e.stopPropagation(); openPlaylist(pl); } };
+  const onAlbumMove = e => { const el = e.target.closest?.('.controlPanel .jp-artist'); if (el) el.style.cursor = albumHit(e) ? 'pointer' : ''; };
+  document.addEventListener('click', onAlbumClick, true);
+  document.addEventListener('mousemove', onAlbumMove, true);
+  undo.push(() => { document.removeEventListener('click', onAlbumClick, true); document.removeEventListener('mousemove', onAlbumMove, true); });
 
   /* ---------- Shared "now playing" snapshot ---------- */
   const getState = () => {
@@ -514,6 +660,7 @@
       else if (e.key === 'ArrowLeft') { e.preventDefault(); seekBy(-5); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); adjustVolume(0.05); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); adjustVolume(-0.05); }
+      else extraKey(e);
     });
 
     const sync = () => {
@@ -684,6 +831,7 @@
     else if (e.key === 'ArrowLeft') { e.preventDefault(); seekBy(-5); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); adjustVolume(0.05); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); adjustVolume(-0.05); }
+    else extraKey(e);
   };
   document.addEventListener('keydown', onFullKeydown);
   undo.push(() => document.removeEventListener('keydown', onFullKeydown));
@@ -697,6 +845,7 @@
     else if (e.key === 'ArrowLeft') { e.preventDefault(); seekBy(-5); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); adjustVolume(0.05); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); adjustVolume(-0.05); }
+    else extraKey(e);
   };
   document.addEventListener('keydown', onGlobalKey);
   undo.push(() => document.removeEventListener('keydown', onGlobalKey));
@@ -719,15 +868,9 @@
   .volume-button:hover,#upNextOption:hover,.sod-pip-btn:hover,.sod-fav-btn:hover,.sod-fs-btn:hover,.sod-sleep-btn:hover{
     transform:scale(1.14)}
   .sod-on,.sod-on i{color:#c98a00!important}
-  /* Let the title row shrink at the same rate as the rest, and truly center the title/album
-     block as a whole (not just the text inside it) under the seek bar */
-  .timeAndTitle{min-width:0;flex-wrap:nowrap}
-  .jp-current-time,.jp-duration{flex:0 0 auto;white-space:nowrap}
-  #playingTitle,.medialist1{flex:1 1 auto;min-width:0;max-width:none!important;width:100%!important;overflow:hidden}
-  .medialist1{display:flex!important;flex-direction:column;align-items:center;text-align:center}
-  .marqueeMe{max-width:100%!important;text-align:center}
-  .medialist1 .artistCentered,.medialist1 .jp-artist{text-align:center;width:100%}
-  #playingTitle img.nowPlayingPoster{display:none!important}
+  /* Deliberately nothing else touches .timeAndTitle / #playingTitle / .medialist1 / .jp-current-time /
+     .jp-duration — the site's own native layout for this area is left completely untouched.
+     Only the album-name click behavior below (delegated hit-testing, no DOM/CSS change) applies here. */
   #jquery_jplayer_N{position:relative}
   .sod-main-spinner{display:none;position:absolute;right:6%;bottom:6%;width:24px;height:24px;border-radius:50%;
     border:3px solid rgba(0,0,0,.15);border-top-color:rgba(0,0,0,.55);animation:sod-spin .8s linear infinite;pointer-events:none}
@@ -737,18 +880,18 @@
   .sod-favcover img{display:block;width:100%;border-radius:10px}
   .sod-fav-wrap{display:contents}
   #albumContainer.sod-favmode>.sod-fav-wrap{display:none}
-  #sodFavView{flex:0 0 100%;box-sizing:border-box;color:#eee;background:#667;border-radius:10px;margin-top:.3%;padding:4px 0 12px;line-height:1.6}
+  #sodFavView{flex:0 0 100%;box-sizing:border-box;color:#eee;background:#667;border-radius:10px;margin-top:.3%;padding:0 0 4%;line-height:1.6}
   #sodFavView[hidden],#sodFavView [hidden]{display:none!important}
   #sodFavView button{font:inherit;color:inherit;cursor:pointer;border:0}
-  .sf-back{background:none;padding:4px;margin:2% 0 0 4%;display:grid;place-items:center}
-  .sf-detail{display:flex}
+  .sf-back{background:none;padding:4px;margin:4% 0 2% 4%;display:grid;place-items:center}
+  .sf-detail{display:flex;margin:2% 0 3%}
   .sf-cover{width:40%;height:auto;align-self:flex-start;margin-left:4%;border-radius:10px}
   .sf-info{width:60%;padding:0 6%;display:flex;flex-direction:column;justify-content:space-between;gap:8px}
   .sf-name{font-size:clamp(20px,3vh,32px);font-weight:700}
   .sf-sub{font-size:clamp(13px,2vh,20px);opacity:.85}
   .sf-btns{display:flex;gap:8px;flex-wrap:wrap}
   .sf-btns button{padding:1px 12px;background:#477499;border-radius:5px}
-  .sf-list{list-style:none;margin:0;padding:10px 14px 0;position:relative}
+  .sf-list{list-style:none;margin:0;padding:0 4%;position:relative}
   .sf-list li.sf-empty{padding:10px 4px}
   .sf-item{position:relative;padding:6px 0}
   .sf-item.addtrackli::before{content:none}
@@ -756,13 +899,20 @@
   .sf-item .sod-drag-handle:active{cursor:grabbing}
   .sf-item .sf-thumb{width:32px;height:32px;border-radius:5px;object-fit:cover;margin-right:6px;flex:none}
   .sf-item.dragging{opacity:.4}
-  .sod-drop-line{position:absolute;left:14px;right:14px;height:2px;background:#f6c945;display:none;pointer-events:none;z-index:5}
+  #sodFavView .sf-item.sod-now .sf-title{color:#f6c945;font-weight:600}
+  #sodFavView .sf-item.sod-now .sf-thumb{outline:2px solid #f6c945;outline-offset:1px}
+  .sod-drop-line{position:absolute;left:4%;right:4%;height:2px;background:#f6c945;display:none;pointer-events:none;z-index:5}
   #sodFavOverlay{position:absolute;right:6px;top:100%;margin-top:4px;background:#b5b5b5;border-radius:8px;
     padding:8px 12px;display:flex;flex-direction:column;gap:6px;z-index:50;box-shadow:0 8px 22px rgba(0,0,0,.4);min-width:190px}
   #sodFavOverlay a{color:#222;text-decoration:none;font-size:12px;cursor:pointer}
   #sodFavOverlay a:hover{text-decoration:underline}
   #sodFavOverlay .sod-fav-close{align-self:flex-end;display:flex;color:#222}
-  .sf-msg{min-height:1.2em;font-size:.8em;color:#f6c945;margin:6px 14px 0}
+  .sf-tools{display:flex;gap:8px;margin:0 4% 10px}
+  #sodFavView .sf-tools button{padding:1px 12px;background:#477499;border-radius:5px;font-size:.85em}
+  #sodFavView .sf-search{flex:1 1 auto;min-width:0;padding:2px 10px;border-radius:5px;border:1px solid rgba(255,255,255,.3);
+    background:rgba(255,255,255,.08);color:#fff;font:inherit;font-size:.85em;outline:none}
+  #sodFavView .sf-search:focus{border-color:#f6c945}
+  .sf-msg{min-height:1.2em;font-size:.8em;color:#f6c945;margin:6px 4% 0}
   .sod-sleep-menu{position:fixed;background:#1c1c1c;color:#eee;border-radius:8px;padding:6px;
     display:none;flex-direction:column;gap:2px;box-shadow:0 10px 30px rgba(0,0,0,.5);z-index:1000000;font-size:13px;
     min-width:190px;max-height:min(60vh,320px);overflow-y:auto}
@@ -778,6 +928,18 @@
   ($q('#jquery_jplayer_N') || document.body).appendChild(mainSpinner);
   undo.push(() => mainSpinner.remove());
 
+  /* ---------- "Random" button next to Play All / Shuffle All / Add All (same .libraryButton look) ---------- */
+  const ensureRandomBtn = () => {
+    const box = $q('.libraryPlayButtons');
+    if (!box || box.querySelector('.sod-random-btn')) return;
+    const b = document.createElement('a');
+    b.className = 'libraryButton sod-random-btn';
+    b.href = '#'; b.textContent = 'Random'; b.title = 'Play one random track';
+    b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); run(playRandomTrack); });
+    box.appendChild(b);
+  };
+  undo.push(() => document.querySelectorAll('.sod-random-btn').forEach(b => b.remove()));
+
   /* ---------- Reposition the native volume panel with fixed positioning so it's never clipped ---------- */
   function repositionVolumePanel(btn) {
     const panel = document.querySelector('.jp-volume-controls');
@@ -789,7 +951,7 @@
     const approxHeight = panel.offsetHeight || 140;
     let top = r.top - approxHeight - 8;
     if (top < 8) top = r.bottom + 8;
-    let left = Math.max(8, Math.min(window.innerWidth - 60, r.left - 20));
+    const left = Math.max(8, Math.min(window.innerWidth - 60, r.left - 20));
     panel.style.top = top + 'px';
     panel.style.left = left + 'px';
   }
@@ -857,7 +1019,7 @@
     if (!open) positionSleepMenu();
   };
 
-  /* ---------- PIP / Fullscreen / Sleep (left) and Favorite (right) buttons on the site's own controls ---------- */
+  /* ---------- PIP / Fullscreen (left), Sleep / Favorite (right) buttons on the site's own controls ---------- */
   const mainBtns = [];
   document.querySelectorAll('.jp-controls-holder').forEach(holder => {
     const tg = holder.querySelectorAll('.jp-toggles');
@@ -887,7 +1049,7 @@
     const a = audio(); if (a && weSetLoop) a.loop = false;
   });
 
-  /* ---------- Favorites "playlist" (top tile + detail view, native look, own drag reorder) ---------- */
+  /* ---------- Favorites tile (top of the album grid) and the favorites detail view ---------- */
   let wrap = null;
   const tile = document.createElement('div');
   tile.className = 'sod-favcover'; tile.title = 'Favorites';
@@ -901,6 +1063,7 @@
     <div class="sf-detail"><img class="sf-cover" src="${COVER}" alt="">
       <div class="sf-info"><div><div class="sf-name">お気に入り</div><div class="sf-sub"></div></div>
         <div class="sf-btns"><button data-a="play">Play</button><button data-a="shuffle">Shuffle</button><button data-a="add">Add</button></div></div></div>
+    <div class="sf-tools"><input class="sf-search" type="search" placeholder="Search favorites" autocomplete="off" spellcheck="false"><button data-t="export" title="Save your favorites as a JSON file">Export</button><button data-t="import" title="Add favorites from a JSON file">Import</button><input type="file" accept="application/json,.json" hidden></div>
     <ul class="sf-list"></ul><div class="sf-msg"></div>`;
   favView.addEventListener('click', e => e.stopPropagation());
   setMsg = t => { const el = favView.querySelector('.sf-msg'); if (el) el.textContent = t; };
@@ -910,6 +1073,7 @@
     const c = $q('#albumContainer'); if (!c) return null;
     if (!wrap) { wrap = document.createElement('div'); wrap.className = 'sod-fav-wrap'; [...c.childNodes].forEach(n => wrap.appendChild(n)); c.appendChild(wrap); }
     else if (wrap.parentNode !== c) c.appendChild(wrap);
+    // Fixed order: favorites tile -> favorites detail -> the site's own albums
     if (c.firstChild !== tile) c.insertBefore(tile, c.firstChild);
     if (wrap.previousSibling !== favView) c.insertBefore(favView, wrap);
     return c;
@@ -938,33 +1102,48 @@
     closeA.onclick = () => closeFavOverlay();
     playA.onclick = () => { closeFavOverlay(); run(() => playFav(f)); };
     addA.onclick = () => { closeFavOverlay(); run(async () => { const n = await addTracksInOrder([f]); showToast(n ? 'Added to queue' : 'Could not add to queue'); }); };
-    rmA.onclick = () => { closeFavOverlay(); saveFavs(favs.filter(x => !sameKey(f)(x))); showToast('♡ Removed from Favorites'); syncMain(); };
+    rmA.onclick = () => { closeFavOverlay(); removeFav(f); };
     const onOutside = e => { if (!div.contains(e.target) && e.target !== moreEl) { closeFavOverlay(); document.removeEventListener('click', onOutside, true); } };
     setTimeout(() => document.addEventListener('click', onOutside, true), 0);
   }
 
+  // Search: every space-separated word must appear in the track title or album name (case/width-insensitive).
+  // While a search is active, Play/Shuffle/Add act on the matches only, and drag-reordering is turned off.
+  let favFilter = '';
+  const favSearch = favView.querySelector('.sf-search');
+  const normQ = t => t.normalize('NFKC').toLowerCase();
+  const shownFavs = () => {
+    const terms = normQ(favFilter).split(/\s+/).filter(Boolean);
+    return terms.length ? favs.filter(f => { const h = normQ(f.title + ' ' + f.album); return terms.every(t => h.includes(t)); }) : favs;
+  };
   const renderFavView = () => {
-    favView.querySelector('.sf-sub').textContent = `${favs.length} 曲`;
-    favView.querySelector('.sf-btns').hidden = !favs.length;
+    if (!favs.length) { favFilter = ''; favSearch.value = ''; }
+    const shown = shownFavs(), filtering = shown !== favs;
+    favView.querySelector('.sf-sub').textContent = filtering ? `${shown.length} / ${favs.length} 曲` : `${favs.length} 曲`;
+    favView.querySelector('.sf-btns').hidden = !shown.length;
+    favView.querySelector('[data-t="export"]').hidden = !favs.length;
+    favSearch.hidden = !favs.length;
     const ul = favView.querySelector('.sf-list');
     ul.innerHTML = '';
     closeFavOverlay();
-    if (!favs.length) {
+    if (!favs.length || !shown.length) {
       const e = document.createElement('li'); e.className = 'sf-empty';
-      e.textContent = '曲の ♡ を押すと、ここに追加されます。';
+      e.textContent = favs.length ? '一致する曲がありません。' : '曲の ♡ を押すと、ここに追加されます。';
       ul.append(e);
       return;
     }
     const dropLine = document.createElement('div'); dropLine.className = 'sod-drop-line';
     let dragIdx = null;
 
-    favs.forEach((f, idx) => {
+    shown.forEach((f, idx) => {
       const li = document.createElement('li');
       li.className = 'addtrackli sf-item';
+      li.dataset.k = favKey(f);
 
       const handle = document.createElement('span');
       handle.className = 'sod-drag-handle';
       handle.title = 'Drag to reorder';
+      if (filtering) handle.style.visibility = 'hidden';
       handle.innerHTML = svg(ICON.handle, 16);
 
       const thumb = document.createElement('img');
@@ -1016,17 +1195,30 @@
       ul.append(li);
     });
     ul.append(dropLine);
+    markNow(true);
+  };
+  // Highlight the favorites row that matches the currently loaded track (class toggle only — no re-render, so an
+  // open "..." menu or a drag in progress is never disturbed). Called from syncMain; cheap when nothing changed.
+  let nowKey = null;
+  const markNow = force => {
+    if (favView.hidden && !force) return;   // a forced call comes from renderFavView, which runs just before the view is shown
+    const k = favKey(curKey());
+    if (!force && k === nowKey) return;
+    nowKey = k;
+    favView.querySelectorAll('.sf-item').forEach(li => li.classList.toggle('sod-now', li.dataset.k === k));
   };
 
-  function openFavView() { const c = ensureWrap(); if (!c) return alert('アルバム一覧が見つかりません'); setMsg(''); renderFavView(); favView.hidden = false; c.classList.add('sod-favmode'); ensureTile(); favView.scrollIntoView({ block: 'nearest' }); }
+  function openFavView() { const c = ensureWrap(); if (!c) return alert('アルバム一覧が見つかりません'); setMsg(''); favFilter = ''; favSearch.value = ''; renderFavView(); favView.hidden = false; c.classList.add('sod-favmode'); ensureTile(); favView.scrollIntoView({ block: 'nearest' }); }
   function closeFavView() { favView.hidden = true; $q('#albumContainer')?.classList.remove('sod-favmode'); ensureTile(); closeFavOverlay(); }
   favView.querySelector('.sf-back').onclick = closeFavView;
+  favSearch.addEventListener('input', () => { favFilter = favSearch.value; renderFavView(); });
+  favSearch.addEventListener('keydown', e => { if (e.key === 'Escape' && favSearch.value) { e.stopPropagation(); favSearch.value = ''; favFilter = ''; renderFavView(); } });
   favView.querySelector('.sf-btns').onclick = e => {
-    const a = e.target.closest('button')?.dataset.a; if (!a || !favs.length) return;
+    const a = e.target.closest('button')?.dataset.a, src = shownFavs(); if (!a || !src.length) return;
     run(async () => {
-      if (a === 'add') { const n = await addTracksInOrder(groupByAlbum(favs)); setMsg(''); showToast(`Added ${n} track${n === 1 ? '' : 's'} to queue`); return; }
+      if (a === 'add') { const n = await addTracksInOrder(groupByAlbum(src)); setMsg(''); showToast(`Added ${n} track${n === 1 ? '' : 's'} to queue`); return; }
       await clearQueue();
-      const list = a === 'shuffle' ? shuffled(favs) : groupByAlbum(favs);
+      const list = a === 'shuffle' ? shuffled(src) : groupByAlbum(src);
       const n = await addTracksInOrder(list);
       await sleep(200);
       const li = findQueueItem(list[0]) || queueEl()?.firstElementChild;
@@ -1038,6 +1230,83 @@
   const onDocClick = e => { if (favView.hidden) return; if (e.target.closest?.('.playlistMenuShow,.addPlaylistMenu,.landcollections,.menuShow')) closeFavView(); };
   document.addEventListener('click', onDocClick, true);
   undo.push(() => document.removeEventListener('click', onDocClick, true));
+
+  /* ---------- Favorites backup: export / import as a local JSON file (nothing is sent anywhere) ---------- */
+  const favFile = favView.querySelector('.sf-tools input[type="file"]');
+  const exportFavs = () => {
+    if (!favs.length) return;
+    const blob = new Blob([JSON.stringify({ app: FAV_APP, version: FAV_VERSION, favorites: favs }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'sod-favorites-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported ${favs.length} favorite${favs.length === 1 ? '' : 's'}`);
+  };
+
+  // Pure check of a backup file's text — touches neither the page nor storage, so a bad file can never change anything.
+  // Returns { error } (file rejected as a whole) or { added, dup, invalid, unknown, over, newer }:
+  //   added = valid new entries; dup = already in the list (or repeated in the file); invalid = wrong shape/too long;
+  //   unknown = album doesn't exist on this site (it could never be played); over = beyond the FAV_MAX cap.
+  const cleanText = v => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '';
+  const analyzeFavBackup = (text, existing, albumNames) => {
+    let data;
+    try { data = JSON.parse(text); } catch (e) { return { error: "That isn't a valid JSON file" }; }
+    const isObj = !!data && typeof data === 'object' && !Array.isArray(data);
+    if (isObj && data.app !== undefined && data.app !== FAV_APP) return { error: 'That file is from a different app' };
+    const list = Array.isArray(data) ? data : (isObj ? data.favorites : null);
+    if (!Array.isArray(list)) return { error: "That doesn't look like a favorites backup" };
+    if (!list.length) return { error: 'That backup has no favorites in it' };
+    if (list.length > FAV_FILE_MAX) return { error: 'That file has too many entries' };
+    const have = new Set(existing.map(favKey)), added = [];
+    let dup = 0, invalid = 0, unknown = 0, over = 0;
+    for (const x of list) {
+      const album = cleanText(x?.album), title = cleanText(x?.title);
+      if (!album || !title || album.length > FAV_TEXT_MAX || title.length > FAV_TEXT_MAX) { invalid++; continue; }
+      if (albumNames.size && !albumNames.has(album)) { unknown++; continue; }
+      const k = favKey({ album, title });
+      if (have.has(k)) { dup++; continue; }
+      if (existing.length + added.length >= FAV_MAX) { over++; continue; }
+      have.add(k); added.push({ album, title });
+    }
+    return { added, dup, invalid, unknown, over, newer: isObj && typeof data.version === 'number' && data.version > FAV_VERSION };
+  };
+
+  const importFavsFrom = async file => {
+    if (!file.size) { showToast('That file is empty'); return; }
+    if (file.size > 2e6) { showToast('That file is too large to be a favorites backup'); return; }
+    let text;
+    try { text = await file.text(); } catch (e) { showToast('Could not read that file'); return; }
+    const albumNames = new Set([...document.querySelectorAll('a.albumcover')].map(a => a.title));
+    const r = analyzeFavBackup(text, favs, albumNames);
+    if (r.error) { showToast(r.error, { ms: 4000 }); return; }
+    const notes = [];
+    if (r.dup) notes.push(`${r.dup} already in your list`);
+    if (r.invalid) notes.push(`${r.invalid} invalid`);
+    if (r.unknown) notes.push(`${r.unknown} not found on this site`);
+    if (r.over) notes.push(`${r.over} over the ${FAV_MAX} limit`);
+    if (!r.added.length) { showToast(`Nothing imported${notes.length ? ` (${notes.join(', ')})` : ''}`, { ms: 4500 }); return; }
+    const addedKeys = new Set(r.added.map(favKey));
+    saveFavs([...favs, ...r.added]);
+    let stored = false;
+    try { stored = localStorage.getItem(LS_KEY) === JSON.stringify(favs); } catch (e) {}
+    const lines = [`Imported ${r.added.length} favorite${r.added.length === 1 ? '' : 's'}`];
+    if (notes.length) lines.push(`Skipped: ${notes.join(', ')}`);
+    if (r.newer) lines.push('This file is from a newer version, so some data may be ignored');
+    if (!stored) lines.push("Couldn't save to browser storage — they may be lost on reload");
+    showToast(lines.join('\n'), { ms: 7000, onUndo: () => {
+      saveFavs(favs.filter(f => !addedKeys.has(favKey(f))));
+      syncMain();
+      showToast('Import undone');
+    } });
+    syncMain();
+  };
+  favView.querySelector('.sf-tools').onclick = e => {
+    const t = e.target.closest('button')?.dataset.t;
+    if (t === 'export') exportFavs();
+    else if (t === 'import') favFile.click();
+  };
+  favFile.onchange = () => { const f = favFile.files[0]; favFile.value = ''; if (f) importFavsFrom(f); };
 
   /* ---------- Tab title / favicon — only while actually playing; revert otherwise ---------- */
   const faviconLink = $q('link[rel~="icon"]') || $q('link[rel="shortcut icon"]');
@@ -1088,14 +1357,18 @@
     const sig = JSON.stringify(favs);
     if (sig !== lastSig) { lastSig = sig; if (!favView.hidden) renderFavView(); }
     ensureTile();
+    markNow();
+    ensureRandomBtn();
+    trackLast();
+    ensureResumeBtn();
     mainSpinner.classList.toggle('on', s.loading);
-    refreshNativeMarquee(s.key.title);
     updateTabAndMedia(s);
     renderFull();
   }
   const mainTimer = setInterval(syncMain, 250);
   undo.push(() => clearInterval(mainTimer));
   syncMain();
+  if (resumeRec && favKey(resumeRec) !== favKey(curKey())) showToast(`Last time: ${resumeRec.title}`, { ms: 8000, action: { label: 'Resume', fn: resumeLast } });
 
   window.__sodPip = { open: openPip, openFull, destroy() { undo.forEach(f => { try { f(); } catch (e) {} }); clearInterval(pipTimer); pip?.close(); delete window.__sodPip; } };
   if (!$q('.sod-pip-btn')) openPip();
