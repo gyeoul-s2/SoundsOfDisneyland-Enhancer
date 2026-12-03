@@ -1,5 +1,5 @@
 # Sounds of Disneyland Enhancer
-[English](#Sounds-of-Disneyland-Enhancer) | [日本語](#Sounds-of-Disneyland-Enhancer（日本語）)
+[English](#sounds-of-disneyland-enhancer) | [日本語](#sounds-of-disneyland-enhancer日本語)
 
 Picture-in-Picture and fullscreen players, favorites, a sleep timer and more
 for [soundsofdisneyland.com](https://www.soundsofdisneyland.com) — a single
