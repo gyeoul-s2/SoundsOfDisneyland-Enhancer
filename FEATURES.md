@@ -1,5 +1,5 @@
 ## Features
-[English](##Features) | [日本語](##機能一覧日本語)
+[English](#features) | [日本語](#機能一覧日本語)
 
 A single browser console script / bookmarklet that adds a Spotify-style
 listening experience on top of soundsofdisneyland.com — no browser
